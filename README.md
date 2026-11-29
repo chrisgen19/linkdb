@@ -280,11 +280,11 @@ Production runs on Coolify with the **Dockerfile** build pack, building the mult
 
 ### Environment variables
 
-- `DATABASE_URL` - the only **build-time** variable: migrations run during the build
+- `DATABASE_URL` - **build-time and runtime**: the build runs the migrations with it, and the app connects with it at runtime
 - `NEXTAUTH_SECRET` - runtime only. Generate with `openssl rand -base64 32`
 - `NEXTAUTH_URL` - runtime only, the public URL of the app
 
-Keep every variable except `DATABASE_URL` runtime-only, and keep "Inject Build Args to Dockerfile" off. Both keep secrets out of the image history (see the ARG rule at the top of the `Dockerfile`).
+Keep every other variable runtime-only, and keep "Inject Build Args to Dockerfile" off. Both keep secrets out of the image history (see the ARG rule at the top of the `Dockerfile`).
 
 ### What a deploy does
 
@@ -292,18 +292,25 @@ Keep every variable except `DATABASE_URL` runtime-only, and keep "Inject Build A
 2. `prisma migrate deploy` applies any new migrations in `prisma/migrations`
 3. `prisma migrate diff ... --exit-code` fails the build if `schema.prisma` has a change with no migration
 
-If any step fails, the build fails and the previous container keeps serving. Restarting a container never touches the schema.
+If any step fails, the build fails and the previous container keeps serving, but a migration that already ran stays applied (see below). Restarting a container never touches the schema.
 
 The migration runs before the new container replaces the old one, and a failed deploy does not undo a migration that already ran. So the previous release always runs against the new schema for a while. Every migration must keep working with the previous release: add columns and tables first, and remove or rename them in a later deploy, once no running code uses them.
 
+Two more rules keep those checks meaningful:
+
+- Change the database only through `schema.prisma` and a migration. Add indexes with `@@index` in `schema.prisma`, never by hand in `psql`: the drift check compares the whole `public` schema with `schema.prisma`, so anything created outside Prisma fails every later deploy. For the same reason the database holds linkdb's tables only.
+- Never put `BEGIN`, `COMMIT` or `ROLLBACK` in a migration. Prisma runs each migration as one transaction, and an explicit `COMMIT` ends it early: statements before it stay applied even if a later one fails, and Prisma can record the half-applied migration as successful.
+
+After restoring or recreating the database, redeploy with **Force rebuild**. Coolify skips the build when an image for the same commit already exists, so a plain redeploy would not run the migrations.
+
 ### When a migration fails
 
-Postgres rolls back the failed migration's statements, but Prisma records the attempt in `_prisma_migrations`, and every later build stops with error P3009 until it is resolved. The runtime image has no Prisma CLI, so resolve it from a one-off container on the server, on the `coolify` network, with this repo's `prisma` folder mounted and `DATABASE_URL` passed from an env file:
+Postgres rolls back the failed migration's statements (as long as the migration has no `COMMIT`, see above), but Prisma records the attempt in `_prisma_migrations`, and every later build stops with error P3009 until it is resolved. The runtime image has no Prisma CLI, so resolve it from a one-off container on the server, on the `coolify` network, with this repo's `prisma` folder mounted and `DATABASE_URL` passed from an env file. `node:24-bookworm-slim` has no OpenSSL, which Prisma's engines need, so the command installs it first:
 
 ```bash
 docker run --rm --network coolify --env-file <file with DATABASE_URL> \
   -v "$PWD/prisma:/app/prisma:ro" -w /app node:24-bookworm-slim \
-  npx -y prisma@5.22.0 migrate resolve --rolled-back <migration_name>
+  sh -c 'apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && npx -y prisma@5.22.0 migrate resolve --rolled-back <migration_name>'
 ```
 
 Then fix the migration and deploy again.
