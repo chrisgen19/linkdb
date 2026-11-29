@@ -7,10 +7,24 @@
 # Every stage is Debian bookworm, so the Prisma query engine generated in the build (target
 # debian-openssl-3.0.x) and Chromium's system libraries both match the runtime.
 #
-# No ARG may appear in this file. Coolify passes `--build-arg KEY` for every build-time
-# variable (DATABASE_URL and NEXTAUTH_SECRET included), and an ARG with a matching name
-# records the real value in the image history. "Inject Build Args to Dockerfile" must stay
-# OFF for the same reason.
+# THE ARG RULE. Exactly two ARGs may appear in this file, both in the build stage:
+#
+#   DATABASE_URL                 `prisma migrate deploy` runs in the build and needs the database
+#   COOLIFY_BUILD_SECRETS_HASH   Coolify's hash of all build-time variables, keyed with its
+#                                APP_KEY, so not itself a secret
+#
+# Coolify passes `--build-arg KEY` for every build-time variable, and an ARG with a matching
+# name records the real value in that stage's history. The runtime stage never inherits from
+# the build stage, so DATABASE_URL does not reach the shipped image. A third ARG is a leak,
+# whatever it is named. "Inject Build Args to Dockerfile" must stay OFF: it inserts an ARG for
+# every build-time variable after every FROM, which defeats this rule.
+#
+# Migrations run in the build, not at container start. A failed migration or drift check
+# fails `docker build`, Coolify marks the deploy failed, and the previous container keeps
+# serving. Restarts never touch the schema. The build reaches the database only because
+# Coolify builds with `--network host` plus `--add-host` entries for its network's
+# containers: `include_network_hosts_in_build` must stay ON, and the app must not move to a
+# separate build server.
 
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
@@ -26,15 +40,22 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN npm ci --include=dev
 
 FROM deps AS build
+ARG DATABASE_URL
 # NEXT_OUTPUT switches next.config.ts to standalone output for this build only.
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     NEXT_OUTPUT=standalone
 COPY . .
-RUN npm run build
+# Part of the cache key of the RUN below, so changing any Coolify variable and redeploying
+# re-runs the migrations instead of reusing the layer.
+ARG COOLIFY_BUILD_SECRETS_HASH
+# next build, then prisma migrate deploy, then a drift check that fails the build when
+# schema.prisma has a change with no migration. Building first means a compile error
+# cannot migrate the database.
+RUN npm run build:deploy
 
-# Runtime: the standalone server, the Chromium headless shell, and the Prisma CLI for the
-# start-time `db push`. No dev dependencies, no build cache.
+# Runtime: the standalone server and the Chromium headless shell. No Prisma CLI, no
+# migrations, no dev dependencies, no build cache.
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -58,12 +79,6 @@ RUN node node_modules/playwright-core/cli.js install --with-deps --only-shell ch
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 
-# `prisma db push` runs at every start (as `npm start` did before) and the standalone
-# trace does not include the CLI, so it is copied in with its engines.
-COPY --from=deps /app/node_modules/prisma ./node_modules/prisma
-COPY --from=deps /app/node_modules/@prisma ./node_modules/@prisma
-COPY --from=build /app/prisma ./prisma
-
 # Run as the unprivileged `node` user (uid 1000) that node:24-bookworm-slim ships, so a
 # page that exploits Chromium does not get root in the container. Everything above stays
 # root-owned and read-only to it: /ms-playwright and /app are world-readable, and the
@@ -80,4 +95,4 @@ RUN mkdir -p .next/cache && chown node:node .next/cache
 USER node
 
 EXPOSE 3000
-CMD ["sh", "-c", "node node_modules/prisma/build/index.js db push --skip-generate && exec node server.js"]
+CMD ["node", "server.js"]
