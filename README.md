@@ -26,7 +26,7 @@ A powerful Next.js application to save, organize, and manage your favorite links
 - **Edit Links** - Update favorites and actress tags
 - **Autocomplete** - Actress search with real-time filtering
 - **Click Counter** - Automatically increments on each link visit
-- **Comprehensive Error Logging** - Detailed Vercel logs for debugging metadata extraction
+- **Comprehensive Error Logging** - Detailed server logs for debugging metadata extraction
 
 ## 🛠️ Tech Stack
 
@@ -86,9 +86,11 @@ openssl rand -base64 32
 # Generate Prisma client
 npx prisma generate
 
-# Push schema to database (creates tables)
-npx prisma db push
+# Apply the committed migrations (creates tables)
+npx prisma migrate deploy
 ```
+
+To change the schema, edit `prisma/schema.prisma` and run `npx prisma migrate dev --name <change>`. It writes a migration under `prisma/migrations` and applies it locally. It needs a shadow database, so the local database user must be allowed to create databases. Commit the migration with the schema change: the production build fails if `schema.prisma` and the migrated database differ.
 
 ### 5. Run the Development Server
 
@@ -272,35 +274,50 @@ Searches multiple sources in priority order:
 6. `<title>` tag
 7. First `<h1>` heading
 
-## 🚢 Deployment (Vercel)
+## 🚢 Deployment (Coolify)
 
-### 1. Set Up Database (Neon/Postgres)
+Production runs on Coolify with the **Dockerfile** build pack, building the multi-stage `Dockerfile` in this repo. Pushing to `main` deploys.
 
-1. Create a PostgreSQL database (e.g., on [Neon](https://neon.tech))
-2. Get your connection string
+### Environment variables
 
-### 2. Configure Environment Variables in Vercel
+- `DATABASE_URL` - **build-time and runtime**: the build runs the migrations with it, and the app connects with it at runtime
+- `NEXTAUTH_SECRET` - runtime only. Generate with `openssl rand -base64 32`
+- `NEXTAUTH_URL` - runtime only, the public URL of the app
 
-Add these in Vercel Dashboard → Settings → Environment Variables:
+Keep every other variable runtime-only, and keep "Inject Build Args to Dockerfile" off. Both keep secrets out of the image history (see the ARG rule at the top of the `Dockerfile`).
 
-- `DATABASE_URL` - Your Neon/Postgres connection string
-- `NEXTAUTH_SECRET` - Generate with `openssl rand -base64 32`
-- `NEXTAUTH_URL` - Your Vercel deployment URL
+### What a deploy does
 
-### 3. Deploy
+1. `next build`
+2. `prisma migrate deploy` applies any new migrations in `prisma/migrations`
+3. `prisma migrate diff ... --exit-code` fails the build if `schema.prisma` has a change with no migration
+
+If any step fails, the build fails and the previous container keeps serving, but a migration that already ran stays applied (see below). Restarting a container never touches the schema.
+
+The migration runs before the new container replaces the old one, and a failed deploy does not undo a migration that already ran. So the previous release always runs against the new schema for a while. Every migration must keep working with the previous release: add columns and tables first, and remove or rename them in a later deploy, once no running code uses them.
+
+Two more rules keep those checks meaningful:
+
+- Change the database only through `schema.prisma` and a migration. Add indexes with `@@index` in `schema.prisma`, never by hand in `psql`: the drift check compares the whole `public` schema with `schema.prisma`, so anything created outside Prisma fails every later deploy. For the same reason the database holds linkdb's tables only.
+- Never put `BEGIN`, `COMMIT` or `ROLLBACK` in a migration. Prisma runs each migration as one transaction, and an explicit `COMMIT` ends it early: statements before it stay applied even if a later one fails, and Prisma can record the half-applied migration as successful.
+
+After restoring or recreating the database, redeploy with **Force rebuild**. Coolify skips the build when an image for the same commit already exists, so a plain redeploy would not run the migrations.
+
+### When a migration fails
+
+Postgres rolls back the failed migration's statements (as long as the migration has no `COMMIT`, see above), but Prisma records the attempt in `_prisma_migrations`, and every later build stops with error P3009 until it is resolved. The runtime image has no Prisma CLI, so resolve it from a one-off container on the server, on the `coolify` network, with this repo's `prisma` folder mounted and `DATABASE_URL` passed from an env file. `node:24-bookworm-slim` has no OpenSSL, which Prisma's engines need, so the command installs it first:
 
 ```bash
-git push
+docker run --rm --network coolify --env-file <file with DATABASE_URL> \
+  -v "$PWD/prisma:/app/prisma:ro" -w /app node:24-bookworm-slim \
+  sh -c 'apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && npx -y prisma@5.22.0 migrate resolve --rolled-back <migration_name>'
 ```
 
-Vercel automatically:
-- Runs `prisma generate` (via postinstall)
-- Runs `prisma db push` (via vercel-build)
-- Builds and deploys your app
+Then fix the migration and deploy again.
 
 ## 🐛 Debugging
 
-### Vercel Logs
+### Logs
 
 The app includes comprehensive logging for metadata extraction:
 
@@ -328,7 +345,7 @@ npm run build        # Build for production
 npm start            # Start production server
 npm run lint         # Run ESLint
 npx prisma studio    # Open Prisma Studio (database GUI)
-npx prisma db push   # Push schema changes to database
+npx prisma migrate dev --name <change>   # Create and apply a migration
 ```
 
 `npm run refresh-images` is not in the Docker image (it ships only the standalone server). Run it from a dev machine against the production database: `DATABASE_URL="..." node scripts/refresh-images.mjs` (add `--dry` to report only).
@@ -357,7 +374,7 @@ This project is open source and available under the MIT License.
 ## 🙏 Acknowledgments
 
 - Next.js team for the amazing framework
-- Vercel for deployment platform
+- Coolify for self-hosted deployment
 - Prisma for the excellent ORM
 - All contributors and users!
 

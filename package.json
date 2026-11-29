@@ -9,11 +9,11 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "prisma db push && next start",
+    "build:deploy": "next build && prisma migrate deploy && prisma migrate diff --from-url \"$DATABASE_URL\" --to-schema-datamodel prisma/schema.prisma --exit-code",
+    "start": "next start",
     "lint": "next lint",
     "refresh-images": "node scripts/refresh-images.mjs",
-    "postinstall": "prisma generate",
-    "vercel-build": "prisma db push && next build"
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@prisma/client": "^5.8.0",
