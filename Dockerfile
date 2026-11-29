@@ -64,6 +64,20 @@ COPY --from=deps /app/node_modules/prisma ./node_modules/prisma
 COPY --from=deps /app/node_modules/@prisma ./node_modules/@prisma
 COPY --from=build /app/prisma ./prisma
 
+# Run as the unprivileged `node` user (uid 1000) that node:24-bookworm-slim ships, so a
+# page that exploits Chromium does not get root in the container. Everything above stays
+# root-owned and read-only to it: /ms-playwright and /app are world-readable, and the
+# browser binaries are 755. The one runtime write is the next/image optimizer cache, so
+# only .next/cache belongs to `node`.
+#
+# Chromium still runs with --no-sandbox, which Playwright passes by default
+# (chromiumSandbox: false) as well as lib/fetch-page.ts. Tested on the Coolify host: with
+# chromiumSandbox: true it fails to start ("Chromium sandboxing failed!"), because the
+# container's default seccomp/AppArmor confinement and the host's
+# kernel.apparmor_restrict_unprivileged_userns=1 leave it no user namespaces. Enabling the
+# sandbox therefore needs container or host changes, not just a flag.
+RUN mkdir -p .next/cache && chown node:node .next/cache
+USER node
+
 EXPOSE 3000
-# Chromium runs as root with --no-sandbox (lib/fetch-page.ts), as in the previous image.
 CMD ["sh", "-c", "node node_modules/prisma/build/index.js db push --skip-generate && exec node server.js"]
