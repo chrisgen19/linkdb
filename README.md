@@ -294,6 +294,20 @@ Keep every variable except `DATABASE_URL` runtime-only, and keep "Inject Build A
 
 If any step fails, the build fails and the previous container keeps serving. Restarting a container never touches the schema.
 
+The migration runs before the new container replaces the old one, and a failed deploy does not undo a migration that already ran. So the previous release always runs against the new schema for a while. Every migration must keep working with the previous release: add columns and tables first, and remove or rename them in a later deploy, once no running code uses them.
+
+### When a migration fails
+
+Postgres rolls back the failed migration's statements, but Prisma records the attempt in `_prisma_migrations`, and every later build stops with error P3009 until it is resolved. The runtime image has no Prisma CLI, so resolve it from a one-off container on the server, on the `coolify` network, with this repo's `prisma` folder mounted and `DATABASE_URL` passed from an env file:
+
+```bash
+docker run --rm --network coolify --env-file <file with DATABASE_URL> \
+  -v "$PWD/prisma:/app/prisma:ro" -w /app node:24-bookworm-slim \
+  npx -y prisma@5.22.0 migrate resolve --rolled-back <migration_name>
+```
+
+Then fix the migration and deploy again.
+
 ## 🐛 Debugging
 
 ### Logs
