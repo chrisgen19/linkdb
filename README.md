@@ -331,6 +331,8 @@ npx prisma studio    # Open Prisma Studio (database GUI)
 npx prisma db push   # Push schema changes to database
 ```
 
+`npm run refresh-images` is not in the Docker image (it ships only the standalone server). Run it from a dev machine against the production database: `DATABASE_URL="..." node scripts/refresh-images.mjs` (add `--dry` to report only).
+
 ## 🔒 Security Features
 
 - ✅ Password hashing with bcryptjs
