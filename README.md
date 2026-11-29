@@ -26,7 +26,7 @@ A powerful Next.js application to save, organize, and manage your favorite links
 - **Edit Links** - Update favorites and actress tags
 - **Autocomplete** - Actress search with real-time filtering
 - **Click Counter** - Automatically increments on each link visit
-- **Comprehensive Error Logging** - Detailed Vercel logs for debugging metadata extraction
+- **Comprehensive Error Logging** - Detailed server logs for debugging metadata extraction
 
 ## 🛠️ Tech Stack
 
@@ -86,9 +86,11 @@ openssl rand -base64 32
 # Generate Prisma client
 npx prisma generate
 
-# Push schema to database (creates tables)
-npx prisma db push
+# Apply the committed migrations (creates tables)
+npx prisma migrate deploy
 ```
+
+To change the schema, edit `prisma/schema.prisma` and run `npx prisma migrate dev --name <change>`. It writes a migration under `prisma/migrations` and applies it locally. It needs a shadow database, so the local database user must be allowed to create databases. Commit the migration with the schema change: the production build fails if `schema.prisma` and the migrated database differ.
 
 ### 5. Run the Development Server
 
@@ -272,35 +274,29 @@ Searches multiple sources in priority order:
 6. `<title>` tag
 7. First `<h1>` heading
 
-## 🚢 Deployment (Vercel)
+## 🚢 Deployment (Coolify)
 
-### 1. Set Up Database (Neon/Postgres)
+Production runs on Coolify with the **Dockerfile** build pack, building the multi-stage `Dockerfile` in this repo. Pushing to `main` deploys.
 
-1. Create a PostgreSQL database (e.g., on [Neon](https://neon.tech))
-2. Get your connection string
+### Environment variables
 
-### 2. Configure Environment Variables in Vercel
+- `DATABASE_URL` - the only **build-time** variable: migrations run during the build
+- `NEXTAUTH_SECRET` - runtime only. Generate with `openssl rand -base64 32`
+- `NEXTAUTH_URL` - runtime only, the public URL of the app
 
-Add these in Vercel Dashboard → Settings → Environment Variables:
+Keep every variable except `DATABASE_URL` runtime-only, and keep "Inject Build Args to Dockerfile" off. Both keep secrets out of the image history (see the ARG rule at the top of the `Dockerfile`).
 
-- `DATABASE_URL` - Your Neon/Postgres connection string
-- `NEXTAUTH_SECRET` - Generate with `openssl rand -base64 32`
-- `NEXTAUTH_URL` - Your Vercel deployment URL
+### What a deploy does
 
-### 3. Deploy
+1. `next build`
+2. `prisma migrate deploy` applies any new migrations in `prisma/migrations`
+3. `prisma migrate diff ... --exit-code` fails the build if `schema.prisma` has a change with no migration
 
-```bash
-git push
-```
-
-Vercel automatically:
-- Runs `prisma generate` (via postinstall)
-- Runs `prisma db push` (via vercel-build)
-- Builds and deploys your app
+If any step fails, the build fails and the previous container keeps serving. Restarting a container never touches the schema.
 
 ## 🐛 Debugging
 
-### Vercel Logs
+### Logs
 
 The app includes comprehensive logging for metadata extraction:
 
@@ -328,7 +324,7 @@ npm run build        # Build for production
 npm start            # Start production server
 npm run lint         # Run ESLint
 npx prisma studio    # Open Prisma Studio (database GUI)
-npx prisma db push   # Push schema changes to database
+npx prisma migrate dev --name <change>   # Create and apply a migration
 ```
 
 `npm run refresh-images` is not in the Docker image (it ships only the standalone server). Run it from a dev machine against the production database: `DATABASE_URL="..." node scripts/refresh-images.mjs` (add `--dry` to report only).
@@ -357,7 +353,7 @@ This project is open source and available under the MIT License.
 ## 🙏 Acknowledgments
 
 - Next.js team for the amazing framework
-- Vercel for deployment platform
+- Coolify for self-hosted deployment
 - Prisma for the excellent ORM
 - All contributors and users!
 
