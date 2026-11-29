@@ -26,8 +26,10 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN npm ci --include=dev
 
 FROM deps AS build
+# NEXT_OUTPUT switches next.config.ts to standalone output for this build only.
 ENV NODE_ENV=production \
-    NEXT_TELEMETRY_DISABLED=1
+    NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_OUTPUT=standalone
 COPY . .
 RUN npm run build
 
